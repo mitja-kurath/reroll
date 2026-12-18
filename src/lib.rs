@@ -1,17 +1,11 @@
 use nih_plug::prelude::*;
 use std::sync::Arc;
 
-const PATTERN: &[(f64, f64, u8)] = &[
-    (0.0, 0.5, 65), (0.5, 0.5, 65), (1.0, 0.5, 68), (1.5, 0.5, 65),
-    (2.0, 0.5, 72), (2.5, 0.5, 65), (3.0, 0.5, 70), (3.5, 0.5, 68),
-    (4.0, 0.5, 67), (4.5, 0.5, 67), (5.0, 0.5, 70), (5.5, 0.5, 67),
-    (6.0, 0.5, 73), (6.5, 0.5, 72), (7.0, 1.0, 70),
-    (8.0, 0.5, 65), (8.5, 0.5, 65), (9.0, 0.5, 68), (9.5, 0.5, 65),
-    (10.0, 0.5, 72), (10.5, 0.5, 65), (11.0, 0.5, 75), (11.5, 0.5, 72),
-    (12.0, 0.5, 73), (12.5, 0.5, 72), (13.0, 0.5, 70), (13.5, 0.5, 68),
-    (14.0, 1.0, 67), (15.0, 1.0, 72),
-];
-const PATTERN_LEN: f64 = 16.0;
+mod generator;
+
+use generator::{Pattern, Scale, PATTERN_LEN};
+
+const KEY_NAMES: [&str; 12] = ["C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"];
 
 struct Reroll {
     params: Arc<RerollParams>,
@@ -22,12 +16,42 @@ struct Reroll {
     active_note: Option<u8>,
     amp: f32,
     was_playing: bool,
+
+    pattern: Pattern,
+    generated_for: Option<(i32, i32, ScaleParam)>,
+}
+
+#[derive(Enum, Clone, Copy, PartialEq, Eq)]
+enum ScaleParam {
+    Minor,
+    #[name = "Harmonic Minor"]
+    HarmonicMinor,
+    Phrygian,
+}
+
+impl From<ScaleParam> for Scale {
+    fn from(scale: ScaleParam) -> Self {
+        match scale {
+            ScaleParam::Minor => Scale::Minor,
+            ScaleParam::HarmonicMinor => Scale::HarmonicMinor,
+            ScaleParam::Phrygian => Scale::Phrygian,
+        }
+    }
 }
 
 #[derive(Params)]
 struct RerollParams {
     #[id = "gain"]
     pub gain: FloatParam,
+
+    #[id = "seed"]
+    pub seed: IntParam,
+
+    #[id = "key"]
+    pub key: IntParam,
+
+    #[id = "scale"]
+    pub scale: EnumParam<ScaleParam>,
 }
 
 impl Default for Reroll {
@@ -41,6 +65,9 @@ impl Default for Reroll {
             active_note: None,
             amp: 0.0,
             was_playing: false,
+
+            pattern: Pattern::EMPTY,
+            generated_for: None,
         }
     }
 }
@@ -61,6 +88,21 @@ impl Default for RerollParams {
             .with_unit(" dB")
             .with_value_to_string(formatters::v2s_f32_gain_to_db(2))
             .with_string_to_value(formatters::s2v_f32_gain_to_db()),
+
+            seed: IntParam::new("Seed", 0, IntRange::Linear { min: 0, max: 9999 }),
+
+            key: IntParam::new("Key", 5, IntRange::Linear { min: 0, max: 11 })
+                .with_value_to_string(Arc::new(|value| {
+                    KEY_NAMES[value.clamp(0, 11) as usize].to_string()
+                }))
+                .with_string_to_value(Arc::new(|string| {
+                    KEY_NAMES
+                        .iter()
+                        .position(|name| name.eq_ignore_ascii_case(string.trim()))
+                        .map(|index| index as i32)
+                })),
+
+            scale: EnumParam::new("Scale", ScaleParam::Minor),
         }
     }
 }
@@ -114,6 +156,16 @@ impl Plugin for Reroll {
         _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        let settings = (
+            self.params.seed.value(),
+            self.params.key.value(),
+            self.params.scale.value(),
+        );
+        if self.generated_for != Some(settings) {
+            self.pattern = generator::generate(settings.0 as u32, settings.1 as u8, settings.2.into());
+            self.generated_for = Some(settings);
+        }
+
         let transport = context.transport();
         let playback = match (transport.playing, transport.tempo, transport.pos_beats()) {
             (true, Some(tempo), Some(pos_beats)) => Some((tempo, pos_beats)),
@@ -151,14 +203,16 @@ impl Plugin for Reroll {
                 let beat = pos_beats + sample_id as f64 * tempo / 60.0 / self.sample_rate as f64;
                 let loop_pos = beat.rem_euclid(PATTERN_LEN);
 
-                let current = PATTERN
+                let current = self
+                    .pattern
+                    .notes()
                     .iter()
-                    .find(|&&(start, length, _)| start <= loop_pos && loop_pos < start + length * 0.9);
+                    .find(|n| n.start <= loop_pos && loop_pos < n.start + n.length * 0.9);
 
                 match current {
-                    Some(&(_, _, note)) => {
-                        self.active_note = Some(note);
-                        self.freq = util::midi_note_to_freq(note);
+                    Some(n) => {
+                        self.active_note = Some(n.note);
+                        self.freq = util::midi_note_to_freq(n.note);
                     }
                     None => self.active_note = None,
                 }
