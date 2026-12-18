@@ -134,6 +134,10 @@ impl Rng {
         (self.next() % n as u64) as usize
     }
 
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+
     fn chance(&mut self, probability: f32) -> bool {
         ((self.next() >> 40) as f32 / (1u64 << 24) as f32) < probability
     }

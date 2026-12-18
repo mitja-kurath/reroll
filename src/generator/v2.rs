@@ -518,6 +518,39 @@ impl Writer<'_> {
     }
 }
 
+const MAX_TEMPLATES: usize = 8;
+const DENSE_TEMPLATE_BIAS: f32 = 7.0;
+
+fn pick_template<'a>(rng: &mut Rng, templates: &'a [Template], density: f32) -> &'a Template {
+    let lift = ((density.clamp(0.0, 1.0) - 0.5) * 2.0).max(0.0);
+    let fewest = templates.iter().map(|t| t.steps.len()).min().unwrap_or(0);
+    let most = templates.iter().map(|t| t.steps.len()).max().unwrap_or(0);
+    if lift == 0.0 || fewest == most {
+        return &templates[rng.below(templates.len())];
+    }
+
+    let count = templates.len().min(MAX_TEMPLATES);
+    let mut order = [0usize; MAX_TEMPLATES];
+    for (i, slot) in order.iter_mut().enumerate().take(count) {
+        *slot = i;
+    }
+    order[..count].sort_by_key(|&i| (templates[i].steps.len(), i));
+
+    let weight = |i: usize| {
+        let relative = (templates[i].steps.len() - fewest) as f32 / (most - fewest) as f32;
+        1.0 + DENSE_TEMPLATE_BIAS * lift * relative
+    };
+    let total: f32 = order[..count].iter().map(|&i| weight(i)).sum();
+    let mut roll = rng.unit() * total;
+    for &i in &order[..count] {
+        roll -= weight(i);
+        if roll < 0.0 {
+            return &templates[i];
+        }
+    }
+    &templates[order[count - 1]]
+}
+
 fn apply_rests(rng: &mut Rng, steps: &[Step], profile: &Profile, density: f32) -> ([Step; MAX_STEPS], usize) {
     let rest = (profile.rest_probability * (2.0 - 2.0 * density.clamp(0.0, 1.0))).clamp(0.0, 1.0);
     let mut kept = [n(0.0, 0.0); MAX_STEPS];
@@ -580,7 +613,7 @@ fn build(settings: &Settings, scale: Scale) -> (Pattern, Motif) {
 
     let bars = if settings.bars == 8 { 8 } else { 4 };
     let progression = profile.progressions[rng.below(profile.progressions.len())];
-    let template = &profile.templates[rng.below(profile.templates.len())];
+    let template = pick_template(&mut rng, profile.templates, settings.density);
     let motif_bars = 1 + rng.below(profile.max_motif_bars);
     let (steps, len) = apply_rests(&mut rng, template.steps, profile, settings.density);
     let steps = &steps[..len];
@@ -876,6 +909,34 @@ mod tests {
 
     fn motif_tones(motif: &Motif) -> impl Iterator<Item = Tone> + '_ {
         (0..motif.bars).flat_map(move |bar| motif.tones[bar][..motif.len].iter().copied())
+    }
+
+    #[test]
+    fn higher_density_gives_same_or_more_notes_on_average() {
+        const DENSITIES: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
+        for genre in GENRES {
+            let templates = profile(genre).templates;
+            let varied = templates.iter().any(|t| t.steps.len() != templates[0].steps.len());
+            let mut averages = [0.0f64; DENSITIES.len()];
+            for (average, &density) in averages.iter_mut().zip(&DENSITIES) {
+                let mut total = 0usize;
+                let mut runs = 0usize;
+                for seed in 0..1000u32 {
+                    for bars in [4, 8] {
+                        let settings = Settings { density, bars, ..settings(seed, genre) };
+                        total += generate(&settings, scale_of(&settings)).notes().len();
+                        runs += 1;
+                    }
+                }
+                *average = total as f64 / runs as f64;
+            }
+            for pair in averages.windows(2) {
+                assert!(pair[1] >= pair[0], "{genre:?} gets sparser as density rises: {averages:?}");
+            }
+            if varied {
+                assert!(averages[4] > averages[2], "{genre:?} upper density half does nothing: {averages:?}");
+            }
+        }
     }
 
     #[test]
