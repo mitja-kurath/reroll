@@ -391,7 +391,7 @@ impl Plugin for Reroll {
                         });
                     }
                     if let Some(note) = slide_from {
-                        self.pending_off = Some((note, slide_overlap));
+                        self.pending_off = Some((note, slide_overlap.saturating_sub(1)));
                     }
 
                     self.sent_note = current;
