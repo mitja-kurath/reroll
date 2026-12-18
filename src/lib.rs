@@ -19,6 +19,7 @@ struct Reroll {
 
     pattern: Pattern,
     generated_for: Option<(i32, i32, ScaleParam)>,
+    sent_note: Option<(usize, u8)>,
 }
 
 #[derive(Enum, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +53,9 @@ struct RerollParams {
 
     #[id = "scale"]
     pub scale: EnumParam<ScaleParam>,
+
+    #[id = "preview"]
+    pub preview: BoolParam,
 }
 
 impl Default for Reroll {
@@ -68,6 +72,7 @@ impl Default for Reroll {
 
             pattern: Pattern::EMPTY,
             generated_for: None,
+            sent_note: None,
         }
     }
 }
@@ -103,6 +108,8 @@ impl Default for RerollParams {
                 })),
 
             scale: EnumParam::new("Scale", ScaleParam::Minor),
+
+            preview: BoolParam::new("Preview", true),
         }
     }
 }
@@ -122,7 +129,7 @@ impl Plugin for Reroll {
     }];
 
     const MIDI_INPUT: MidiConfig = MidiConfig::Basic;
-    const MIDI_OUTPUT: MidiConfig = MidiConfig::None;
+    const MIDI_OUTPUT: MidiConfig = MidiConfig::Basic;
 
     const SAMPLE_ACCURATE_AUTOMATION: bool = true;
 
@@ -177,6 +184,20 @@ impl Plugin for Reroll {
         }
         self.was_playing = playback.is_some();
 
+        if playback.is_none() {
+            if let Some((_, note)) = self.sent_note.take() {
+                context.send_event(NoteEvent::NoteOff {
+                    timing: 0,
+                    voice_id: None,
+                    channel: 0,
+                    note,
+                    velocity: 0.0,
+                });
+            }
+        }
+
+        let preview = self.params.preview.value();
+
         let mut next_event = context.next_event();
 
         for (sample_id, channel_samples) in buffer.iter_samples().enumerate() {
@@ -203,16 +224,38 @@ impl Plugin for Reroll {
                 let beat = pos_beats + sample_id as f64 * tempo / 60.0 / self.sample_rate as f64;
                 let loop_pos = beat.rem_euclid(PATTERN_LEN);
 
-                let current = self
-                    .pattern
-                    .notes()
+                let notes = self.pattern.notes();
+                let current = notes
                     .iter()
-                    .find(|n| n.start <= loop_pos && loop_pos < n.start + n.length * 0.9);
+                    .position(|n| n.start <= loop_pos && loop_pos < n.start + n.length * 0.9)
+                    .map(|index| (index, notes[index].note));
+
+                if current != self.sent_note {
+                    if let Some((_, note)) = self.sent_note {
+                        context.send_event(NoteEvent::NoteOff {
+                            timing: sample_id as u32,
+                            voice_id: None,
+                            channel: 0,
+                            note,
+                            velocity: 0.0,
+                        });
+                    }
+                    if let Some((_, note)) = current {
+                        context.send_event(NoteEvent::NoteOn {
+                            timing: sample_id as u32,
+                            voice_id: None,
+                            channel: 0,
+                            note,
+                            velocity: 0.8,
+                        });
+                    }
+                    self.sent_note = current;
+                }
 
                 match current {
-                    Some(n) => {
-                        self.active_note = Some(n.note);
-                        self.freq = util::midi_note_to_freq(n.note);
+                    Some((_, note)) => {
+                        self.active_note = Some(note);
+                        self.freq = util::midi_note_to_freq(note);
                     }
                     None => self.active_note = None,
                 }
@@ -228,7 +271,7 @@ impl Plugin for Reroll {
             let saw = 2.0 * self.phase - 1.0;
 
             let gain = self.params.gain.smoothed.next();
-            let value = saw * self.amp * gain * 0.2;
+            let value = if preview { saw * self.amp * gain * 0.2 } else { 0.0 };
 
             for sample in channel_samples {
                 *sample = value;
