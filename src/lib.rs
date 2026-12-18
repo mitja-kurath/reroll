@@ -1,10 +1,9 @@
 use nih_plug::prelude::*;
-use nih_plug::wrapper::state::ParamValue;
 use std::sync::Arc;
 
 mod generator;
 
-use generator::{Genre, Pattern, Scale, Settings, LATEST_VERSION};
+use generator::{Genre, Pattern, Scale, Settings, LATEST_VERSION, MAX_GENERATOR_VERSION};
 
 const SLIDE_OVERLAP_SECONDS: f32 = 0.005;
 
@@ -201,7 +200,7 @@ impl Default for RerollParams {
             gen_version: IntParam::new(
                 "Generator Version",
                 LATEST_VERSION,
-                IntRange::Linear { min: 1, max: LATEST_VERSION },
+                IntRange::Linear { min: 1, max: MAX_GENERATOR_VERSION },
             )
             .hide()
             .non_automatable(),
@@ -233,24 +232,6 @@ impl Plugin for Reroll {
 
     fn params(&self) -> Arc<dyn Params> {
         self.params.clone()
-    }
-
-    fn filter_state(state: &mut PluginState) {
-        if !state.params.contains_key("gen_version") {
-            state.params.insert("gen_version".to_string(), ParamValue::I32(1));
-        }
-
-        let old_variants: [(&str, &[&str]); 2] = [
-            ("scale", &["minor", "harmonic-minor", "phrygian"]),
-            ("genre", &["euphoric", "rawstyle", "uptempo-bouncy", "hard-techno-trance"]),
-        ];
-        for (id, variants) in old_variants {
-            if let Some(&ParamValue::I32(index)) = state.params.get(id) {
-                if let Some(variant) = variants.get(index as usize) {
-                    state.params.insert(id.to_string(), ParamValue::String(variant.to_string()));
-                }
-            }
-        }
     }
 
     fn initialize(
@@ -457,38 +438,3 @@ impl Vst3Plugin for Reroll {
 nih_export_clap!(Reroll);
 nih_export_vst3!(Reroll);
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::collections::BTreeMap;
-
-    fn old_state(params: &[(&str, ParamValue)]) -> PluginState {
-        PluginState {
-            version: String::new(),
-            params: params.iter().map(|(id, value)| (id.to_string(), value.clone())).collect(),
-            fields: BTreeMap::new(),
-        }
-    }
-
-    #[test]
-    fn old_projects_keep_generator_v1_and_their_choices() {
-        let mut state = old_state(&[("genre", ParamValue::I32(1)), ("scale", ParamValue::I32(2))]);
-        Reroll::filter_state(&mut state);
-
-        assert!(matches!(state.params["gen_version"], ParamValue::I32(1)));
-        assert!(matches!(&state.params["genre"], ParamValue::String(id) if id == "rawstyle"));
-        assert!(matches!(&state.params["scale"], ParamValue::String(id) if id == "phrygian"));
-    }
-
-    #[test]
-    fn new_projects_keep_their_version() {
-        let mut state = old_state(&[
-            ("gen_version", ParamValue::I32(LATEST_VERSION)),
-            ("genre", ParamValue::String("hard-techno-acid".to_string())),
-        ]);
-        Reroll::filter_state(&mut state);
-
-        assert!(matches!(state.params["gen_version"], ParamValue::I32(v) if v == LATEST_VERSION));
-        assert!(matches!(&state.params["genre"], ParamValue::String(id) if id == "hard-techno-acid"));
-    }
-}

@@ -1,7 +1,7 @@
 mod v1;
-mod v2;
 
-pub const LATEST_VERSION: i32 = 2;
+pub const LATEST_VERSION: i32 = 1;
+pub const MAX_GENERATOR_VERSION: i32 = 100;
 pub const MAX_NOTES: usize = 128;
 const BAR_LEN: f64 = 4.0;
 
@@ -37,7 +37,7 @@ pub enum Genre {
 
 impl Genre {
     pub fn default_scale(self) -> Scale {
-        v2::profile(self).default_scale
+        v1::profile(self).default_scale
     }
 }
 
@@ -162,21 +162,5 @@ fn pitch(degree: i32, semitones: i32, root: i32, scale: Scale) -> u8 {
 
 pub fn generate(settings: &Settings) -> Pattern {
     let scale = settings.scale.unwrap_or(settings.genre.default_scale());
-    match settings.version {
-        1 => v1::generate(&v1::Settings {
-            seed: settings.seed,
-            key: settings.key,
-            scale,
-            genre: match settings.genre {
-                Genre::Euphoric => v1::Genre::Euphoric,
-                Genre::Rawphoric | Genre::Rawstyle => v1::Genre::Rawstyle,
-                Genre::UptempoBouncy | Genre::UptempoMinimal => v1::Genre::Uptempo,
-                Genre::HardTechnoTrance | Genre::HardTechnoAcid => v1::Genre::HardTechno,
-            },
-            density: settings.density,
-            repeat: settings.repeat,
-            bars: settings.bars,
-        }),
-        _ => v2::generate(settings, scale),
-    }
+    v1::generate(settings, scale)
 }
