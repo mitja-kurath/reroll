@@ -81,7 +81,9 @@ pub(super) struct Profile {
     high: i32,
     max_distinct_pitches: usize,
     min_notes: usize,
+    sparse_min_notes: usize,
     rest_probability: f32,
+    sparse_rest_probability: f32,
     repeat_range: (f32, f32),
     slide_probability: f32,
     anticipation: (f32, f64),
@@ -110,7 +112,9 @@ const EUPHORIC: Profile = Profile {
     high: 5,
     max_distinct_pitches: 5,
     min_notes: 4,
+    sparse_min_notes: 3,
     rest_probability: 0.05,
+    sparse_rest_probability: 0.6,
     repeat_range: (0.0, 0.25),
     slide_probability: 0.05,
     anticipation: (0.5, 0.5),
@@ -144,7 +148,9 @@ const RAWPHORIC: Profile = Profile {
     high: 5,
     max_distinct_pitches: 5,
     min_notes: 4,
+    sparse_min_notes: 3,
     rest_probability: 0.05,
+    sparse_rest_probability: 0.6,
     repeat_range: (0.15, 0.4),
     slide_probability: 0.15,
     anticipation: (0.3, 0.25),
@@ -194,7 +200,9 @@ const RAWSTYLE: Profile = Profile {
     high: 8,
     max_distinct_pitches: 4,
     min_notes: 3,
+    sparse_min_notes: 2,
     rest_probability: 0.05,
+    sparse_rest_probability: 0.5,
     repeat_range: (0.5, 0.7),
     slide_probability: 0.35,
     anticipation: (0.0, 0.0),
@@ -222,7 +230,9 @@ const UPTEMPO_BOUNCY: Profile = Profile {
     high: 5,
     max_distinct_pitches: 5,
     min_notes: 3,
+    sparse_min_notes: 3,
     rest_probability: 0.05,
+    sparse_rest_probability: 0.6,
     repeat_range: (0.2, 0.45),
     slide_probability: 0.05,
     anticipation: (0.0, 0.0),
@@ -251,7 +261,9 @@ const UPTEMPO_MINIMAL: Profile = Profile {
     high: 8,
     max_distinct_pitches: 3,
     min_notes: 1,
+    sparse_min_notes: 1,
     rest_probability: 0.05,
+    sparse_rest_probability: 0.7,
     repeat_range: (0.4, 0.7),
     slide_probability: 0.2,
     anticipation: (0.0, 0.0),
@@ -296,7 +308,9 @@ const HARD_TECHNO_TRANCE: Profile = Profile {
     high: 7,
     max_distinct_pitches: 5,
     min_notes: 4,
+    sparse_min_notes: 4,
     rest_probability: 0.05,
+    sparse_rest_probability: 0.55,
     repeat_range: (0.05, 0.3),
     slide_probability: 0.03,
     anticipation: (0.3, 0.5),
@@ -357,7 +371,9 @@ const HARD_TECHNO_ACID: Profile = Profile {
     high: 8,
     max_distinct_pitches: 5,
     min_notes: 8,
+    sparse_min_notes: 6,
     rest_probability: 0.08,
+    sparse_rest_probability: 0.6,
     repeat_range: (0.1, 0.35),
     slide_probability: 0.3,
     anticipation: (0.0, 0.0),
@@ -552,14 +568,21 @@ fn pick_template<'a>(rng: &mut Rng, templates: &'a [Template], density: f32) -> 
 }
 
 fn apply_rests(rng: &mut Rng, steps: &[Step], profile: &Profile, density: f32) -> ([Step; MAX_STEPS], usize) {
-    let rest = (profile.rest_probability * (2.0 - 2.0 * density.clamp(0.0, 1.0))).clamp(0.0, 1.0);
+    let density = density.clamp(0.0, 1.0);
+    let sparse = (1.0 - 2.0 * density).max(0.0);
+    let rest = if sparse > 0.0 {
+        profile.rest_probability + (profile.sparse_rest_probability - profile.rest_probability) * sparse
+    } else {
+        profile.rest_probability * (2.0 - 2.0 * density)
+    };
+    let min_notes = profile.min_notes - ((profile.min_notes - profile.sparse_min_notes) as f32 * sparse).round() as usize;
     let mut kept = [n(0.0, 0.0); MAX_STEPS];
     let mut len = 0;
 
     for (i, step) in steps.iter().enumerate().take(MAX_STEPS) {
-        let protected = i == 0 || step.len >= 1.0 || (i > 0 && is_pickup(&steps[i - 1], step));
+        let protected = i == 0 || is_strong(step.start) || step.len >= 1.0 || (i > 0 && is_pickup(&steps[i - 1], step));
         let remaining = steps.len() - i - 1;
-        if !protected && len + remaining >= profile.min_notes && rng.chance(rest) {
+        if !protected && len + remaining >= min_notes && rng.chance(rest) {
             continue;
         }
         kept[len] = *step;
@@ -912,6 +935,27 @@ mod tests {
     }
 
     #[test]
+    fn rests_never_drop_beats_one_and_three() {
+        for genre in GENRES {
+            let profile = profile(genre);
+            for template in profile.templates {
+                for seed in 0..300u64 {
+                    for density in [0.0, 0.25, 0.5] {
+                        let (kept, len) = apply_rests(&mut Rng::new(seed), template.steps, profile, density);
+                        for step in template.steps.iter().filter(|step| is_strong(step.start)) {
+                            assert!(
+                                kept[..len].iter().any(|k| k.start == step.start),
+                                "{genre:?} dropped the note on beat {} at density {density}",
+                                step.start + 1.0
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn higher_density_gives_same_or_more_notes_on_average() {
         const DENSITIES: [f32; 5] = [0.0, 0.25, 0.5, 0.75, 1.0];
         for genre in GENRES {
@@ -930,6 +974,11 @@ mod tests {
                 }
                 *average = total as f64 / runs as f64;
             }
+            let sparse_ratio = averages[0] / averages[2];
+            assert!(
+                (0.65..=0.75).contains(&sparse_ratio),
+                "{genre:?} at 0% density should have 25-35% fewer notes than at 50%: {averages:?}"
+            );
             for pair in averages.windows(2) {
                 assert!(pair[1] >= pair[0], "{genre:?} gets sparser as density rises: {averages:?}");
             }
