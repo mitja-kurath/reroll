@@ -1,6 +1,18 @@
 use nih_plug::prelude::*;
 use std::sync::Arc;
 
+const PATTERN: &[(f64, f64, u8)] = &[
+    (0.0, 0.5, 65), (0.5, 0.5, 65), (1.0, 0.5, 68), (1.5, 0.5, 65),
+    (2.0, 0.5, 72), (2.5, 0.5, 65), (3.0, 0.5, 70), (3.5, 0.5, 68),
+    (4.0, 0.5, 67), (4.5, 0.5, 67), (5.0, 0.5, 70), (5.5, 0.5, 67),
+    (6.0, 0.5, 73), (6.5, 0.5, 72), (7.0, 1.0, 70),
+    (8.0, 0.5, 65), (8.5, 0.5, 65), (9.0, 0.5, 68), (9.5, 0.5, 65),
+    (10.0, 0.5, 72), (10.5, 0.5, 65), (11.0, 0.5, 75), (11.5, 0.5, 72),
+    (12.0, 0.5, 73), (12.5, 0.5, 72), (13.0, 0.5, 70), (13.5, 0.5, 68),
+    (14.0, 1.0, 67), (15.0, 1.0, 72),
+];
+const PATTERN_LEN: f64 = 16.0;
+
 struct Reroll {
     params: Arc<RerollParams>,
 
@@ -9,6 +21,7 @@ struct Reroll {
     freq: f32,
     active_note: Option<u8>,
     amp: f32,
+    was_playing: bool,
 }
 
 #[derive(Params)]
@@ -27,6 +40,7 @@ impl Default for Reroll {
             freq: 440.0,
             active_note: None,
             amp: 0.0,
+            was_playing: false,
         }
     }
 }
@@ -91,6 +105,7 @@ impl Plugin for Reroll {
         self.phase = 0.0;
         self.amp = 0.0;
         self.active_note = None;
+        self.was_playing = false;
     }
 
     fn process(
@@ -99,6 +114,17 @@ impl Plugin for Reroll {
         _aux: &mut AuxiliaryBuffers,
         context: &mut impl ProcessContext<Self>,
     ) -> ProcessStatus {
+        let transport = context.transport();
+        let playback = match (transport.playing, transport.tempo, transport.pos_beats()) {
+            (true, Some(tempo), Some(pos_beats)) => Some((tempo, pos_beats)),
+            _ => None,
+        };
+
+        if playback.is_none() && self.was_playing {
+            self.active_note = None;
+        }
+        self.was_playing = playback.is_some();
+
         let mut next_event = context.next_event();
 
         for (sample_id, channel_samples) in buffer.iter_samples().enumerate() {
@@ -119,6 +145,23 @@ impl Plugin for Reroll {
                 }
 
                 next_event = context.next_event();
+            }
+
+            if let Some((tempo, pos_beats)) = playback {
+                let beat = pos_beats + sample_id as f64 * tempo / 60.0 / self.sample_rate as f64;
+                let loop_pos = beat.rem_euclid(PATTERN_LEN);
+
+                let current = PATTERN
+                    .iter()
+                    .find(|&&(start, length, _)| start <= loop_pos && loop_pos < start + length * 0.9);
+
+                match current {
+                    Some(&(_, _, note)) => {
+                        self.active_note = Some(note);
+                        self.freq = util::midi_note_to_freq(note);
+                    }
+                    None => self.active_note = None,
+                }
             }
 
             let target = if self.active_note.is_some() { 1.0 } else { 0.0 };
